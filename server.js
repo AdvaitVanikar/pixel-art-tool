@@ -73,6 +73,11 @@ async function handle(req, res) {
       if (p === '/api/render.png') {
         return send(res, 200, E.renderPng(S, { scale: q.scale ? Number(q.scale) : 1, bg: q.bg, layer: q.layer === undefined ? undefined : (/^\d+$/.test(q.layer) ? Number(q.layer) : q.layer) }), 'image/png');
       }
+      if (p === '/api/crop.png') { // ?x&y&w&h&scale&grid=1&layer=&vs=Layer
+        const num = (k) => (q[k] === undefined ? undefined : Number(q[k]));
+        const lay = (v) => (v === undefined ? undefined : /^\d+$/.test(v) ? Number(v) : v);
+        return send(res, 200, E.renderPng(S, { x: num('x'), y: num('y'), w: num('w'), h: num('h'), scale: num('scale') || 8, grid: q.grid !== '0', checker: true, layer: lay(q.layer), vs: lay(q.vs) }), 'image/png');
+      }
       if (p === '/api/reference.png') {
         if (!S.ref) return send(res, 404, { ok: false, error: 'no reference loaded' });
         return send(res, 200, png.encode(S.ref.w, S.ref.h, S.ref.data), 'image/png');

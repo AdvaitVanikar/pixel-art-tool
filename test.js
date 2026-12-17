@@ -65,6 +65,23 @@ srv.listen(0, '127.0.0.1', async () => {
     assert.strictEqual((await call('GET', '/')).status, 200);
     const rows = await cmd({ op: 'get_rows' });
     assert(rows.rows.length === 6);
+    // inpaint + check + crop
+    await cmd({ op: 'new', w: 40, h: 40 });
+    const noise = []; let sd = 7; const r = () => (sd = (sd * 1103515245 + 12345) & 0x7fffffff) / 0x7fffffff;
+    for (let y = 0; y < 40; y++) for (let x = 0; x < 40; x++) { const v = 120 + Math.floor(r() * 80); noise.push([x, y, [v, v, v]]); }
+    await cmd({ op: 'pixels', list: noise });
+    await cmd({ op: 'layer_add', name: 'mask' });
+    await cmd({ op: 'rect', x: 15, y: 15, w: 10, h: 10, color: '#f0f', layer: 'mask' });
+    await cmd({ op: 'layer_add', name: 'patch' });
+    const ip = await cmd({ op: 'inpaint', mask: { layer: 'mask' }, layer: 'patch', tries: 4 });
+    assert(ip.ok && ip.filled === 100 && ip.tries.length >= 1);
+    assert.strictEqual((await cmd({ op: 'get_pixel', x: 20, y: 20, layer: 'patch' })).rgba[3], 255);
+    // a flat patch must be flagged as different from noisy surroundings
+    await cmd({ op: 'rect', x: 15, y: 15, w: 10, h: 10, color: '#808080', layer: 'patch' });
+    const flat = await cmd({ op: 'check_patch', mask: { rect: { x: 15, y: 15, w: 10, h: 10 } } });
+    assert(flat.ok === false && flat.issues.some((i) => /smooth|flat/.test(i)));
+    const crop = await call('GET', '/api/crop.png?x=10&y=10&w=20&h=20&scale=8&vs=patch');
+    assert.strictEqual(crop.type, 'image/png');
     console.log('all tests passed');
   } catch (e) { console.error(e); process.exitCode = 1; }
   srv.close();

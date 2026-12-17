@@ -38,6 +38,7 @@ Coordinates are integers, origin top-left. Every drawing op takes an optional `l
 | Palette | `palette_set` · `palette_remove` · `palette_clear` · `palette_get` · `palette_extract {source:"canvas"\|"reference",max}` |
 | Images | `import_png` · `reference_clear` · `export` · `save` / `load` (project JSON) |
 | Read back | `get_pixel` · `get_rows` (text dump in the same format `rows` accepts) · `state` |
+| Patching | `inpaint` (texture-synthesis fill with built-in check + retry) · `check_patch` |
 | History | `undo {n?}` · `redo {n?}` |
 
 ### Reference images and conversion
@@ -52,6 +53,20 @@ Coordinates are integers, origin top-left. Every drawing op takes an optional `l
 ```
 `path` can also be replaced by `base64`. PNG support: all colour types/bit depths, non-interlaced.
 
+### Patching: generate, inspect, regenerate
+
+Removing or repairing part of an image (e.g. take a person out of a photo conversion) is built in.
+
+1. Build a mask on its own layer (hide it afterwards): `fill` with `tolerance`, optionally `contiguous:false` and `rect:{x,y,w,h}` to select similar pixels in a box, or just `rect` ops.
+2. `{"op":"inpaint","mask":{"layer":"mask","grow":2,"rect":{...}},"source":{"rect":{...}},"layer":"patch","tries":8}`
+   synthesizes texture from the surroundings into the `patch` layer. It tries several seeds, runs the check after each, keeps the best and stops at the first pass.
+   `mask.rect` limits one call to part of the mask (do the car body and the road as separate calls so textures don't bleed); `source.rect` limits where texture may be copied from.
+3. The reply is the check report: `ok`, `score`, `issues` (e.g. "too smooth", "flat/smoothed areas", "hard edges/lines the surroundings do not have", "visible seam") and `metrics`.
+   `check_patch {mask}` runs the same check on any area, e.g. after hand edits.
+4. Look at it: `GET /api/crop.png?x&y&w&h&scale=8&vs=patch` (or `export` with `x,y,w,h,grid,vs`) gives a zoomed crop with a pixel grid (bold line every 10 canvas pixels), left = without the `patch` layer, right = with it.
+
+If it still looks wrong, change the mask/source box or `seed` and run again.
+
 ### Looking at the result
 
 - Browser: open `http://127.0.0.1:5173/` and screenshot it.
@@ -61,4 +76,4 @@ Coordinates are integers, origin top-left. Every drawing op takes an optional `l
 
 ## Layout
 
-`server.js` HTTP · `engine.js` canvas/ops/undo · `png.js` PNG codec · `public/index.html` viewer · `test.js`
+`server.js` HTTP · `engine.js` canvas/ops/undo · `inpaint.js` patch synthesis + check · `png.js` PNG codec · `public/index.html` viewer · `test.js`

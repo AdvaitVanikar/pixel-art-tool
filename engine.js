@@ -3,6 +3,7 @@
 const fs = require('fs');
 const path = require('path');
 const png = require('./png');
+const inp = require('./inpaint');
 
 const MAX_DIM = 4096;
 const MAX_UNDO = 100;
@@ -68,7 +69,7 @@ function composite(S, opts = {}) {
   const key = opts.cached && opts.layer === undefined && !opts.bg ? S.rev : null;
   if (key !== null && S.cache && S.cache.rev === key) return S.cache.buf;
   const out = new Uint8ClampedArray(w * h * 4);
-  const layers = opts.layer !== undefined ? [findLayer(S, opts.layer)] : S.layers.filter((l) => l.visible);
+  const layers = opts.layer !== undefined ? [findLayer(S, opts.layer)] : S.layers.filter((l) => l.visible && !(opts.exclude && opts.exclude.includes(l)));
   const bg = opts.bg ? parseColor(opts.bg, S.palette) : null;
   for (let i = 0; i < w * h; i++) {
     const o = i * 4;
@@ -120,11 +121,48 @@ function checkScale(s) {
   return s;
 }
 
+function cropRGBA(buf, W, x, y, w, h) {
+  const out = new Uint8ClampedArray(w * h * 4);
+  for (let j = 0; j < h; j++) for (let i = 0; i < w; i++) {
+    const X = x + i, Y = y + j;
+    if (X < 0 || Y < 0 || X >= W || Y * W + X >= buf.length / 4) continue;
+    const si = (Y * W + X) * 4, di = (j * w + i) * 4;
+    out[di] = buf[si]; out[di + 1] = buf[si + 1]; out[di + 2] = buf[si + 2]; out[di + 3] = buf[si + 3];
+  }
+  return out;
+}
+function drawGrid(img, s, x0, y0) { // thin line per pixel, stronger line on every 10th canvas pixel
+  const d = img.data;
+  const blend = (o, c, a) => { d[o] = d[o] * (1 - a) + c[0] * a; d[o + 1] = d[o + 1] * (1 - a) + c[1] * a; d[o + 2] = d[o + 2] * (1 - a) + c[2] * a; d[o + 3] = 255; };
+  for (let y = 0; y < img.h; y++) for (let x = 0; x < img.w; x++) {
+    const vx = x % s === 0, vy = y % s === 0;
+    if (!vx && !vy) continue;
+    const tenX = vx && (x0 + x / s) % 10 === 0, tenY = vy && (y0 + y / s) % 10 === 0;
+    if (tenX || tenY) blend((y * img.w + x) * 4, [255, 220, 0], 0.9);
+    else if (s >= 8) blend((y * img.w + x) * 4, [0, 0, 0], 0.25);
+  }
+}
+// Whole canvas or a region, scaled, optional grid; "vs" = hide that layer and show [without | with] side by side.
 function renderPng(S, o = {}) {
   const s = checkScale(o.scale);
-  if (S.w * s > 16384 || S.h * s > 16384) throw new Error('scaled image too large');
-  const img = scaleNearest(composite(S, o), S.w, S.h, s);
-  return png.encode(img.w, img.h, img.data);
+  const x = o.x === undefined ? 0 : intArg(o.x, 'x'), y = o.y === undefined ? 0 : intArg(o.y, 'y');
+  const w = o.w === undefined ? S.w - x : intArg(o.w, 'w'), h = o.h === undefined ? S.h - y : intArg(o.h, 'h');
+  if (w < 1 || h < 1) throw new Error('empty region');
+  const panels = [];
+  if (o.vs !== undefined) panels.push(composite(S, { ...o, layer: undefined, exclude: [findLayer(S, o.vs)] }));
+  panels.push(composite(S, o));
+  const gap = panels.length > 1 ? 4 : 0;
+  const PW = w * s, PH = h * s, TW = PW * panels.length + gap * (panels.length - 1);
+  if (TW > 16384 || PH > 16384) throw new Error('scaled image too large');
+  const out = new Uint8ClampedArray(TW * PH * 4);
+  panels.forEach((buf, k) => {
+    const img = scaleNearest(cropRGBA(buf, S.w, x, y, w, h), w, h, s);
+    if (o.grid) drawGrid(img, s, x, y);
+    if (o.checker) checkerUnder(img);
+    for (let j = 0; j < PH; j++) out.set(img.data.subarray(j * PW * 4, (j + 1) * PW * 4), (j * TW + k * (PW + gap)) * 4);
+  });
+  if (gap) for (let j = 0; j < PH; j++) for (let i = PW; i < PW + gap; i++) { const q = (j * TW + i) * 4; out[q] = out[q + 1] = out[q + 2] = 255; out[q + 3] = 255; }
+  return png.encode(TW, PH, out);
 }
 
 function resample(img, W, H, mode) {
@@ -205,7 +243,7 @@ function ellipse(S, l, cx, cy, rx, ry, c, fill) {
   }
 }
 
-function floodFill(S, l, x, y, c, tol, contiguous, srcBuf) {
+function floodFill(S, l, x, y, c, tol, contiguous, srcBuf, rect) {
   if (!inb(S, x, y)) throw new Error(`fill start (${x},${y}) is outside the canvas`);
   const src = srcBuf || l.data, { w, h } = S;
   const t = [src[(y * w + x) * 4], src[(y * w + x) * 4 + 1], src[(y * w + x) * 4 + 2], src[(y * w + x) * 4 + 3]];
@@ -215,12 +253,13 @@ function floodFill(S, l, x, y, c, tol, contiguous, srcBuf) {
       Math.abs(src[o + 2] - t[2]) <= tol && Math.abs(src[o + 3] - t[3]) <= tol;
   };
   const set = new Uint8Array(w * h);
-  if (!contiguous) { for (let i = 0; i < w * h; i++) if (match(i)) set[i] = 1; }
+  const inRect = rect ? (i) => { const px = i % w, py = (i / w) | 0; return px >= rect.x && py >= rect.y && px < rect.x + rect.w && py < rect.y + rect.h; } : () => true;
+  if (!contiguous) { for (let i = 0; i < w * h; i++) if (inRect(i) && match(i)) set[i] = 1; }
   else {
     const stack = [y * w + x];
     while (stack.length) {
       const i = stack.pop();
-      if (set[i] || !match(i)) continue;
+      if (set[i] || !inRect(i) || !match(i)) continue;
       set[i] = 1;
       const px = i % w;
       if (px > 0) stack.push(i - 1);
@@ -336,6 +375,34 @@ function medianCut(pts, max) {
   return cs.map((c) => c.map((v) => Math.round(v)));
 }
 
+// mask spec: {layer?, rect?:{x,y,w,h}, grow?}. "all" = every masked pixel (never used as source);
+// "target" = the pixels this call fills/checks (mask limited to rect, or just the rect).
+function resolveMask(S, spec) {
+  spec = spec || {};
+  const N = S.w * S.h, all = new Uint8Array(N), target = new Uint8Array(N);
+  let maskLayer = null;
+  if (spec.layer !== undefined) {
+    maskLayer = findLayer(S, spec.layer);
+    for (let i = 0; i < N; i++) if (maskLayer.data[i * 4 + 3]) all[i] = 1;
+    for (let g = 0; g < (spec.grow || 0); g++) {
+      const prev = all.slice();
+      for (let i = 0; i < N; i++) if (prev[i]) {
+        const x = i % S.w;
+        if (x > 0) all[i - 1] = 1; if (x < S.w - 1) all[i + 1] = 1; if (i >= S.w) all[i - S.w] = 1; if (i + S.w < N) all[i + S.w] = 1;
+      }
+    }
+  } else if (!spec.rect) throw new Error('mask needs {layer} and/or {rect}');
+  if (spec.rect) {
+    const r = spec.rect;
+    for (let y = Math.max(0, r.y); y < Math.min(S.h, r.y + r.h); y++) for (let x = Math.max(0, r.x); x < Math.min(S.w, r.x + r.w); x++) {
+      const i = y * S.w + x;
+      if (!maskLayer || all[i]) target[i] = 1;
+      if (!maskLayer) all[i] = 1;
+    }
+  } else target.set(all);
+  return { all, target, maskLayer };
+}
+
 const ops = {
   // --- canvas ---
   new: { doc: '{w,h,bg?,keepPalette?} reset to a blank canvas with one layer', fn(S, a) {
@@ -387,10 +454,10 @@ const ops = {
   ellipse: { doc: '{cx,cy,rx,ry,color,fill?=false,layer?}', fn(S, a) {
     ellipse(S, mustLayerOK(S, a), intArg(a.cx, 'cx'), intArg(a.cy, 'cy'), intArg(a.rx, 'rx'), intArg(a.ry, 'ry'), parseColor(a.color, S.palette), !!a.fill);
   } },
-  fill: { doc: '{x,y,color,tolerance?=0,contiguous?=true,sample?="layer"|"composite",layer?} flood fill', fn(S, a) {
+  fill: { doc: '{x,y,color,tolerance?=0,contiguous?=true,sample?="layer"|"composite",rect?:{x,y,w,h},layer?} flood fill; rect limits the area it may touch (use contiguous:false + rect to select every similar pixel in a box)', fn(S, a) {
     const l = mustLayerOK(S, a);
     const src = a.sample === 'composite' ? composite(S) : null;
-    const n = floodFill(S, l, intArg(a.x, 'x'), intArg(a.y, 'y'), parseColor(a.color, S.palette), a.tolerance || 0, a.contiguous !== false, src);
+    const n = floodFill(S, l, intArg(a.x, 'x'), intArg(a.y, 'y'), parseColor(a.color, S.palette), a.tolerance || 0, a.contiguous !== false, src, a.rect);
     return { filled: n };
   } },
   replace: { doc: '{from,to,tolerance?,layer?} swap every pixel of one color for another', fn(S, a) {
@@ -524,13 +591,13 @@ const ops = {
     return { w: img.w, h: img.h };
   } },
   reference_clear: { doc: '{}', fn(S) { S.ref = null; } },
-  export: { ro: true, doc: '{path,scale?=1,bg?,layer?} write the composite (or one layer) to a PNG file', fn(S, a) {
+  export: { ro: true, doc: '{path,scale?=1,bg?,layer?,x?,y?,w?,h?,grid?,vs?} write the composite (or one layer / a region) to a PNG file. grid:true draws pixel lines (yellow every 10th canvas pixel); vs:"Layer" shows [without that layer | with it] side by side', fn(S, a) {
     if (!a.path) throw new Error('need "path"');
     const p = path.resolve(a.path);
     fs.mkdirSync(path.dirname(p), { recursive: true });
     const buf = renderPng(S, a);
     fs.writeFileSync(p, buf);
-    return { path: p, bytes: buf.length, w: S.w * (a.scale || 1), h: S.h * (a.scale || 1) };
+    return { path: p, bytes: buf.length };
   } },
   save: { ro: true, doc: '{path} write the whole project (layers, palette) as JSON', fn(S, a) {
     const p = path.resolve(a.path || 'project.pxl.json');
@@ -545,6 +612,41 @@ const ops = {
     S.w = j.w; S.h = j.h; S.active = j.active || 0; S.palette = j.palette || {};
     S.layers = j.layers.map((l) => ({ name: l.name, visible: l.visible, opacity: l.opacity, data: new Uint8ClampedArray(Buffer.from(l.data, 'base64')) }));
     return { w: S.w, h: S.h };
+  } },
+
+  // --- patching: generate / inspect / regenerate ---
+  inpaint: { doc: '{mask:{layer?,rect?,grow?}, source?:{rect}(only copy texture from this box), layer?(target, must differ from the mask layer), tries?=6, seed?=1, patch?=3, radius?=24, ring?=8, check?=true} fill the masked pixels with texture synthesized from the surroundings. Tries several seeds, runs the patch check after each, keeps the best and stops at the first pass. Returns the check report.', fn(S, a) {
+    const { all, target, maskLayer } = resolveMask(S, a.mask);
+    const dst = mustLayerOK(S, a);
+    if (maskLayer && dst === maskLayer) throw new Error('target layer must differ from the mask layer');
+    const N = S.w * S.h, srcOK = new Uint8Array(N), known0 = new Uint8Array(N);
+    const ringOK = new Uint8Array(N), sr = a.source && a.source.rect;
+    for (let i = 0; i < N; i++) {
+      ringOK[i] = all[i] ? 0 : 1;
+      const px = i % S.w, py = (i / S.w) | 0;
+      srcOK[i] = all[i] || (sr && (px < sr.x || py < sr.y || px >= sr.x + sr.w || py >= sr.y + sr.h)) ? 0 : 1;
+      known0[i] = ringOK[i] || (!target[i] && dst.data[i * 4 + 3] ? 1 : 0);
+    }
+    const data = composite(S, { exclude: maskLayer ? [maskLayer] : [] });
+    const tries = a.tries || 6, ringW = a.ring || 8;
+    let best = null; const log = [];
+    for (let t = 0; t < tries; t++) {
+      const seed = (a.seed || 1) + t;
+      const out = inp.synth({ w: S.w, h: S.h, data, srcOK, known0, fill: target, hs: a.patch || 3, R: a.radius || 24, seed });
+      const rep = a.check === false ? { ok: true, score: 0, issues: [], metrics: {} } : inp.checkPatch({ w: S.w, h: S.h, data: out, inside: target, srcOK: ringOK, ringW });
+      log.push({ seed, score: rep.score, ok: rep.ok });
+      if (!best || rep.score < best.rep.score) best = { out, rep, seed };
+      if (rep.ok) break;
+    }
+    for (let i = 0; i < N; i++) if (target[i]) for (let c = 0; c < 4; c++) dst.data[i * 4 + c] = best.out[i * 4 + c];
+    return { filled: best.rep.pixels ?? target.reduce((x, v) => x + v, 0), seed: best.seed, tries: log, ok: best.rep.ok, score: best.rep.score, issues: best.rep.issues, metrics: best.rep.metrics };
+  } },
+  check_patch: { ro: true, doc: '{mask:{layer?,rect?,grow?}, ring?=8} does the masked/rect area look like its surroundings? Reports texture, contrast, flat-area, hard-edge and seam metrics plus a list of issues.', fn(S, a) {
+    const { all, target } = resolveMask(S, a.mask);
+    const N = S.w * S.h, srcOK = new Uint8Array(N);
+    const rectOnly = !(a.mask && a.mask.layer !== undefined);
+    for (let i = 0; i < N; i++) srcOK[i] = rectOnly ? (target[i] ? 0 : 1) : (all[i] ? 0 : 1);
+    return inp.checkPatch({ w: S.w, h: S.h, data: composite(S), inside: target, srcOK, ringW: a.ring || 8 });
   } },
 
   // --- reading back ---
