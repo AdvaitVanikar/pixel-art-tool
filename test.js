@@ -82,6 +82,11 @@ srv.listen(0, '127.0.0.1', async () => {
     assert(flat.ok === false && flat.issues.some((i) => /smooth|flat/.test(i)));
     const crop = await call('GET', '/api/crop.png?x=10&y=10&w=20&h=20&scale=8&vs=patch');
     assert.strictEqual(crop.type, 'image/png');
+    // shape fitting
+    await cmd({ op: 'new', w: 32, h: 32 }); await cmd({ op: 'rect', x: 0, y: 0, w: 16, h: 32, color: '#f00' });
+    const tf = path.join(os.tmpdir(), 'pxl-trace.png'); await cmd({ op: 'export', path: tf });
+    const tr = await cmd({ op: 'trace', source: tf, shapes: 40, w: 32, h: 32, seed: 1, svg: path.join(os.tmpdir(), 'pxl-trace.svg') });
+    assert(tr.ok && tr.shapes > 0 && tr.rmse < 60);
     console.log('all tests passed');
   } catch (e) { console.error(e); process.exitCode = 1; }
   srv.close();

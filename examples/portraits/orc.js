@@ -1,4 +1,4 @@
-const { run, mk, mir } = require('./lib');
+const { run, mk, mir, planes } = require('./lib');
 const OUT = './out';
 const cmds = []; const G = mk(cmds);
 cmds.push({ op: 'new', w: 512, h: 512 });
@@ -51,6 +51,7 @@ G.blob(226, 150, 46, 22, '#d2dc8c', { alpha: 0.7, feather: 0.9 }); // forehead h
 G.blob(190, 236, 24, 40, '#b8cf78', { alpha: 0.4, feather: 0.9 });
 G.blob(300, 330, 26, 22, '#3f6a5a', { alpha: 0.4, feather: 0.9 });
 G.blob(300, 170, 40, 40, '#5a5a66', { alpha: 0.22, feather: 1 });
+planes(G, { dark: '#1f301c', shadow: '#18261a', mid: '#b8cf78', hi: '#d2dc8c' });
 // weathered planes: painterly strokes following the form
 const skin = ['#9ab868', '#86a656', '#7d9c50', '#b8cf78', '#5f7e3e'];
 for (let i = 0; i < 6; i++) G.brush([[184 + i * 2, 136 + i * 9], [230 + i * 8, 126 + i * 8], [292 + i * 4, 140 + i * 9]], skin, { size: 14, opacity: 0.35, taper: 0.4, jitter: 10 });
@@ -64,9 +65,9 @@ for (const [y, a] of [[162, 0.45], [176, 0.4], [190, 0.35]]) { G.brush([[198, y 
 G.layer('eyes');
 const eye = (cx, cy, s) => { // s=+1 lit eye (viewer's left), -1 shadowed eye
   G.blob(cx, cy - 4, 36, 22, '#18261a', { alpha: 0.7, feather: 0.8 });                  // deep socket
-  G.poly([[cx - 19 * s, cy + 1], [cx - 8 * s, cy - 5], [cx + 4 * s, cy - 6], [cx + 19 * s, cy], [cx + 8 * s, cy + 5], [cx - 8 * s, cy + 5]], s > 0 ? '#d8d090' : '#9a9460');
-  G.blob(cx + 1, cy + 1, 7.5, 7.5, '#d8b030', { feather: 0.15 });                       // iris (grey-green)
-  G.blob(cx + 1, cy + 1, 7.5, 7.5, '#5a3a00', { alpha: 0.55, feather: 0.95 });
+  G.poly([[cx - 22 * s, cy + 1], [cx - 9 * s, cy - 6], [cx + 5 * s, cy - 7], [cx + 22 * s, cy], [cx + 9 * s, cy + 6], [cx - 9 * s, cy + 6]], s > 0 ? '#d8d090' : '#9a9460');
+  G.blob(cx + 1, cy + 1, 9, 9, '#d8b030', { feather: 0.15 });                       // iris (grey-green)
+  G.blob(cx + 1, cy + 1, 9, 9, '#5a3a00', { alpha: 0.55, feather: 0.95 });
   G.blob(cx + 1, cy + 1, 3.4, 3.4, '#050606', { feather: 0.1 });
   G.blob(cx - 2 * s, cy - 2, 1.8, 1.8, '#f4f0e0', { feather: 0.2 });
   G.poly([[cx - 23 * s, cy + 1], [cx - 9 * s, cy - 9], [cx + 4 * s, cy - 10], [cx + 23 * s, cy - 2], [cx + 20 * s, cy - 5], [cx + 4 * s, cy - 4], [cx - 9 * s, cy - 3]], '#3e5a30', { alpha: 0.95 }); // heavy upper lid covering the iris top
