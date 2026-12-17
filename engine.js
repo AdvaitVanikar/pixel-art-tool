@@ -298,6 +298,44 @@ function legendFor(S, rows) {
   return { rows: out, legend };
 }
 
+// Median-cut palette (+ a few k-means passes) so small but distinct areas (e.g. a red car in a grey scene) keep a color.
+function medianCut(pts, max) {
+  if (pts.length <= max) return pts.map((p) => [p.r, p.g, p.b]);
+  const total = pts.reduce((x, p) => x + p.n, 0);
+  let boxes = [pts];
+  const range = (bx, ch) => { let lo = 255, hi = 0; for (const p of bx) { lo = Math.min(lo, p[ch]); hi = Math.max(hi, p[ch]); } return hi - lo; };
+  while (boxes.length < max) {
+    let bi = -1, best = 0, bch = 'r';
+    boxes.forEach((bx, i) => {
+      if (bx.length < 2) return;
+      for (const ch of ['r', 'g', 'b']) {
+        const score = range(bx, ch) * Math.sqrt(bx.reduce((x, p) => x + p.n, 0) / total + 0.02);
+        if (score > best) { best = score; bi = i; bch = ch; }
+      }
+    });
+    if (bi < 0) break;
+    const bx = boxes[bi].slice().sort((p, q) => p[bch] - q[bch]);
+    const half = bx.reduce((x, p) => x + p.n, 0) / 2;
+    let acc = 0, cut = 1;
+    for (let i = 0; i < bx.length - 1; i++) { acc += bx[i].n; cut = i + 1; if (acc >= half) break; }
+    boxes.splice(bi, 1, bx.slice(0, cut), bx.slice(cut));
+  }
+  let cs = boxes.map((bx) => {
+    const n = bx.reduce((x, p) => x + p.n, 0);
+    return [bx.reduce((x, p) => x + p.r * p.n, 0) / n, bx.reduce((x, p) => x + p.g * p.n, 0) / n, bx.reduce((x, p) => x + p.b * p.n, 0) / n];
+  });
+  for (let it = 0; it < 4; it++) { // k-means refinement
+    const acc = cs.map(() => [0, 0, 0, 0]);
+    for (const p of pts) {
+      let bi = 0, bd = Infinity;
+      cs.forEach((c, i) => { const d = (c[0] - p.r) ** 2 + (c[1] - p.g) ** 2 + (c[2] - p.b) ** 2; if (d < bd) { bd = d; bi = i; } });
+      acc[bi][0] += p.r * p.n; acc[bi][1] += p.g * p.n; acc[bi][2] += p.b * p.n; acc[bi][3] += p.n;
+    }
+    cs = cs.map((c, i) => (acc[i][3] ? [acc[i][0] / acc[i][3], acc[i][1] / acc[i][3], acc[i][2] / acc[i][3]] : c));
+  }
+  return cs.map((c) => c.map((v) => Math.round(v)));
+}
+
 const ops = {
   // --- canvas ---
   new: { doc: '{w,h,bg?,keepPalette?} reset to a blank canvas with one layer', fn(S, a) {
@@ -456,19 +494,9 @@ const ops = {
       const k = (img.data[i] << 16) | (img.data[i + 1] << 8) | img.data[i + 2];
       counts.set(k, (counts.get(k) || 0) + 1);
     }
-    let list = [...counts.entries()].sort((x, y) => y[1] - x[1]);
     const max = a.max || 16;
-    if (list.length > max) {
-      // merge by coarse buckets then take the biggest
-      const buckets = new Map();
-      for (const [k, n] of list) {
-        const bk = ((k >> 20) << 8) | (((k >> 12) & 15) << 4) | ((k >> 4) & 15);
-        const b = buckets.get(bk) || { r: 0, g: 0, b: 0, n: 0 };
-        b.r += (k >> 16) * n; b.g += ((k >> 8) & 255) * n; b.b += (k & 255) * n; b.n += n; buckets.set(bk, b);
-      }
-      list = [...buckets.values()].sort((x, y) => y.n - x.n).slice(0, max)
-        .map((b) => [((Math.round(b.r / b.n) << 16) | (Math.round(b.g / b.n) << 8) | Math.round(b.b / b.n)), b.n]);
-    }
+    const list = medianCut([...counts.entries()].map(([k, n]) => ({ r: k >> 16, g: (k >> 8) & 255, b: k & 255, n })), max)
+      .map((c) => [(c[0] << 16) | (c[1] << 8) | c[2]]);
     if (a.replace !== false) S.palette = {};
     list.forEach(([k], i) => { S.palette[(a.prefix || 'c') + i] = toHex([k >> 16, (k >> 8) & 255, k & 255, 255]); });
     return { palette: S.palette };
