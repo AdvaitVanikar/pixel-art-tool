@@ -616,7 +616,7 @@ const ops = {
     return { w: S.w, h: S.h };
   } },
 
-  trace: { doc: '{source?:"reference"|"canvas"|path|base64, shapes?=300, kinds?:["tri","ell","rect"], alpha?=0.55, work?=128 (search resolution), w?,h?(output size, default source size capped 512), seed?, edgeBias?=0, minSize?, maxSize?, svg?:path, layer?} rebuild an image from many translucent shapes (like "primitive"): draws them onto a fresh layer at output size and optionally writes an SVG. Returns rmse.', fn(S, a) {
+  trace: { doc: '{source?:"reference"|"canvas"|path|base64, shapes?=300, kinds?:["tri","ell","rect"], alpha?=0.55, work?=128 (search resolution), w?,h?(output size, default source size capped 512), seed?, edgeBias?=0, minSize?, maxSize?, png?:path, layer?} rebuild an image from many translucent shapes (like "primitive"): draws them onto a fresh layer at output size and optionally writes a PNG. Returns rmse.', fn(S, a) {
     const src = a.source === 'canvas' ? { w: S.w, h: S.h, data: composite(S) } : loadImage(S, a.source === undefined ? { source: 'reference' } : a.source === 'reference' ? { source: 'reference' } : typeof a.source === 'string' && a.source.length > 400 ? { base64: a.source } : { path: a.source });
     const k = Math.min(1, 512 / Math.max(src.w, src.h));
     const ow = a.w || Math.round(src.w * (a.h ? a.h / src.h : k)), oh = a.h || Math.round(src.h * (a.w ? a.w / src.w : k));
@@ -626,9 +626,9 @@ const ops = {
     const l = a.layer === undefined ? S.layers[0] : findLayer(S, a.layer);
     for (let i = 0; i < ow * oh; i++) { l.data[i * 4] = res.bg[0]; l.data[i * 4 + 1] = res.bg[1]; l.data[i * 4 + 2] = res.bg[2]; l.data[i * 4 + 3] = 255; }
     for (const sh of res.shapes) paint.polygon(S, l, { points: prim.polyOf(sh, ow, oh), alpha: sh.a, seed: 1 }, sh.col);
-    let svgPath = null;
-    if (a.svg) { svgPath = path.resolve(a.svg); fs.mkdirSync(path.dirname(svgPath), { recursive: true }); fs.writeFileSync(svgPath, prim.toSVG(res, ow, oh)); }
-    return { shapes: res.shapes.length, rmse: Math.round(res.rmse * 100) / 100, w: ow, h: oh, svg: svgPath };
+    let pngPath = null;
+    if (a.png) { pngPath = path.resolve(a.png); fs.mkdirSync(path.dirname(pngPath), { recursive: true }); fs.writeFileSync(pngPath, renderPng(S, { layer: S.layers.indexOf(l) })); }
+    return { shapes: res.shapes.length, rmse: Math.round(res.rmse * 100) / 100, w: ow, h: oh, png: pngPath };
   } },
   // --- painterly ops (alpha-blended; for larger, softer, more "painted" canvases) ---
   polygon: { doc: '{points:[[x,y],...],color,alpha?=1,feather?=0,smooth?,grain?,seed?,layer?} filled polygon (smooth = Catmull-Rom curve through the points)', fn(S, a) {

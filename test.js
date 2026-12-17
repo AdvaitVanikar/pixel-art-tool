@@ -85,8 +85,8 @@ srv.listen(0, '127.0.0.1', async () => {
     // shape fitting
     await cmd({ op: 'new', w: 32, h: 32 }); await cmd({ op: 'rect', x: 0, y: 0, w: 16, h: 32, color: '#f00' });
     const tf = path.join(os.tmpdir(), 'pxl-trace.png'); await cmd({ op: 'export', path: tf });
-    const tr = await cmd({ op: 'trace', source: tf, shapes: 40, w: 32, h: 32, seed: 1, svg: path.join(os.tmpdir(), 'pxl-trace.svg') });
-    assert(tr.ok && tr.shapes > 0 && tr.rmse < 60);
+    const tr = await cmd({ op: 'trace', source: tf, shapes: 40, w: 32, h: 32, seed: 1, png: path.join(os.tmpdir(), 'pxl-trace-out.png') });
+    assert(tr.ok && tr.shapes > 0 && tr.rmse < 60 && fs.existsSync(tr.png));
     console.log('all tests passed');
   } catch (e) { console.error(e); process.exitCode = 1; }
   srv.close();

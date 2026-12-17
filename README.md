@@ -40,7 +40,7 @@ Coordinates are integers, origin top-left. Every drawing op takes an optional `l
 | Read back | `get_pixel` · `get_rows` (text dump in the same format `rows` accepts) · `state` |
 | Patching | `inpaint` (texture-synthesis fill with built-in check + retry) · `check_patch` |
 | Painterly (big canvases) | `polygon` (smooth/feathered) · `blob` (soft ellipse) · `brush` (bristle strokes) · `gradient` · `grain` · `blur` — alpha-blended, seeded; see `examples/portraits/` |
-| Shape fitting | `trace {source,shapes,kinds,alpha,work,edgeBias,w,h,svg}` rebuilds an image from translucent triangles/ellipses/strokes (like "primitive"): renders to a layer and writes an SVG. 300 shapes ≈ 0.3 s. Good for photo-to-stylized and for giving a painterly stroke texture to any drawing |
+| Shape fitting | `trace {source,shapes,kinds,alpha,work,edgeBias,w,h,png}` rebuilds an image from translucent triangles/ellipses/strokes (like "primitive"): renders to a layer and writes a PNG. 300 shapes ≈ 0.3 s. Good for photo-to-stylized and for giving a painterly stroke texture to any drawing |
 | History | `undo {n?}` · `redo {n?}` |
 
 ### Reference images and conversion

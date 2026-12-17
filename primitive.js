@@ -116,12 +116,4 @@ function polyOf(sh, w, h) {
   return rawPoly.map(([x, y]) => [x * k, y * kh]);
 }
 
-function toSVG(res, w, h) {
-  const hex = (c) => '#' + c.map((v) => v.toString(16).padStart(2, '0')).join('');
-  const parts = [`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${w} ${h}" width="${w}" height="${h}">`, `<rect width="${w}" height="${h}" fill="${hex(res.bg)}"/>`];
-  for (const s of res.shapes) parts.push(`<polygon points="${polyOf(s, w, h).map((p) => p[0].toFixed(1) + ',' + p[1].toFixed(1)).join(' ')}" fill="${hex(s.col)}" fill-opacity="${s.a.toFixed(2)}"/>`);
-  parts.push('</svg>');
-  return parts.join('\n');
-}
-
-module.exports = { fit, polyOf, toSVG };
+module.exports = { fit, polyOf };
