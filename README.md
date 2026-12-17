@@ -63,7 +63,7 @@ Removing or repairing part of an image (e.g. take a person out of a photo conver
 2. `{"op":"inpaint","mask":{"layer":"mask","grow":2,"rect":{...}},"source":{"rect":{...}},"layer":"patch","tries":8}`
    synthesizes texture from the surroundings into the `patch` layer. It tries several seeds, runs the check after each, keeps the best and stops at the first pass.
    `mask.rect` limits one call to part of the mask (do the car body and the road as separate calls so textures don't bleed); `source.rect` limits where texture may be copied from.
-3. The reply is the check report: `ok`, `score`, `issues` (e.g. "too smooth", "flat/smoothed areas", "hard edges/lines the surroundings do not have", "visible seam") and `metrics`.
+3. The reply is the check report: `passed`, `score`, `issues` (e.g. "too smooth", "flat/smoothed areas", "hard edges/lines the surroundings do not have", "visible seam") and `metrics`.
    `check_patch {mask}` runs the same check on any area, e.g. after hand edits.
 4. Look at it: `GET /api/crop.png?x&y&w&h&scale=8&vs=patch` (or `export` with `x,y,w,h,grid,vs`) gives a zoomed crop with a pixel grid (bold line every 10 canvas pixels), left = without the `patch` layer, right = with it.
 

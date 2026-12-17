@@ -79,7 +79,7 @@ srv.listen(0, '127.0.0.1', async () => {
     // a flat patch must be flagged as different from noisy surroundings
     await cmd({ op: 'rect', x: 15, y: 15, w: 10, h: 10, color: '#808080', layer: 'patch' });
     const flat = await cmd({ op: 'check_patch', mask: { rect: { x: 15, y: 15, w: 10, h: 10 } } });
-    assert(flat.ok === false && flat.issues.some((i) => /smooth|flat/.test(i)));
+    assert(flat.passed === false && flat.issues.some((i) => /smooth|flat/.test(i)));
     const crop = await call('GET', '/api/crop.png?x=10&y=10&w=20&h=20&scale=8&vs=patch');
     assert.strictEqual(crop.type, 'image/png');
     // shape fitting
@@ -87,6 +87,9 @@ srv.listen(0, '127.0.0.1', async () => {
     const tf = path.join(os.tmpdir(), 'pxl-trace.png'); await cmd({ op: 'export', path: tf });
     const tr = await cmd({ op: 'trace', source: tf, shapes: 40, w: 32, h: 32, seed: 1, png: path.join(os.tmpdir(), 'pxl-trace-out.png') });
     assert(tr.ok && tr.shapes > 0 && tr.rmse < 60 && fs.existsSync(tr.png));
+    await cmd({ op: 'layer_add', name: 'bp' });
+    const br = await cmd({ op: 'bridge', mask: { rect: { x: 12, y: 12, w: 8, h: 8 } }, layer: 'bp' });
+    assert(br.ok && br.tries.length >= 1);
     console.log('all tests passed');
   } catch (e) { console.error(e); process.exitCode = 1; }
   srv.close();

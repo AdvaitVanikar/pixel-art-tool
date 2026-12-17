@@ -630,6 +630,50 @@ const ops = {
     if (a.png) { pngPath = path.resolve(a.png); fs.mkdirSync(path.dirname(pngPath), { recursive: true }); fs.writeFileSync(pngPath, renderPng(S, { layer: S.layers.indexOf(l) })); }
     return { shapes: res.shapes.length, rmse: Math.round(res.rmse * 100) / 100, w: ow, h: oh, png: pngPath };
   } },
+  clip: { doc: '{mask:{layer?,rect?,grow?},layer?} erase everything on the layer that is outside the mask (use after hand-painting a patch so it only replaces the covered pixels)', fn(S, a) {
+    const { target } = resolveMask(S, a.mask), l = mustLayerOK(S, a);
+    for (let i = 0; i < S.w * S.h; i++) if (!target[i]) l.data[i * 4 + 3] = 0;
+  } },
+  bridge: { doc: '{mask:{layer?,rect?,grow?},layer?,noise?=[0.6,1,1.5],ring?=8} fill masked pixels row by row by blending the nearest known pixels on the left and right, then add texture borrowed from the surrounding rows. Best for smooth structured areas (a car door, a wall). Tries each noise gain, keeps the best-scoring one, stops at the first pass.', fn(S, a) {
+    const { all, target, maskLayer } = resolveMask(S, a.mask), dst = mustLayerOK(S, a);
+    if (maskLayer && dst === maskLayer) throw new Error('target layer must differ from the mask layer');
+    const N = S.w * S.h, W = S.w, base = composite(S, { exclude: maskLayer ? [maskLayer] : [] }), ringOK = new Uint8Array(N);
+    for (let i = 0; i < N; i++) ringOK[i] = all[i] ? 0 : 1;
+    const rand = (() => { let q = 12345; return () => (q = (Math.imul(q, 1664525) + 1013904223) >>> 0) / 4294967296; })();
+    const px = (i) => [base[i * 4], base[i * 4 + 1], base[i * 4 + 2]];
+    const known = (x, y, dir, n) => { // average of n known pixels walking away from the run
+      let r = 0, g = 0, b = 0, c = 0;
+      for (let k = 0; k < 40 && c < n; k++) { const xx = x + dir * k; if (xx < 0 || xx >= W) break; const i = y * W + xx; if (ringOK[i]) { const p = px(i); r += p[0]; g += p[1]; b += p[2]; c++; } }
+      return c ? [r / c, g / c, b / c] : null;
+    };
+    const resid = (x, y) => { // high-frequency residual of a known pixel vs its horizontal neighbourhood
+      let m = [0, 0, 0], c = 0;
+      for (let k = -2; k <= 2; k++) { const xx = x + k; if (xx < 0 || xx >= W || !ringOK[y * W + xx]) continue; const p = px(y * W + xx); m[0] += p[0]; m[1] += p[1]; m[2] += p[2]; c++; }
+      const p = px(y * W + x); return c ? [p[0] - m[0] / c, p[1] - m[1] / c, p[2] - m[2] / c] : [0, 0, 0];
+    };
+    const gains = a.noise || [0.6, 1, 1.5], ringW = a.ring || 8; let best = null; const log = [];
+    for (const gain of gains) {
+      const out = new Uint8ClampedArray(base);
+      for (let y = 0; y < S.h; y++) { let x = 0; while (x < W) {
+        if (!target[y * W + x]) { x++; continue; }
+        const a0 = x; while (x < W && target[y * W + x]) x++; const b0 = x - 1;
+        const L = known(a0 - 1, y, -1, 2), R = known(b0 + 1, y, 1, 2);
+        for (let xx = a0; xx <= b0; xx++) {
+          const t = b0 === a0 ? 0.5 : (xx - a0) / (b0 - a0); let col;
+          if (L && R) col = [0, 1, 2].map((c) => L[c] * (1 - t) + R[c] * t); else col = (L || R || [128, 128, 128]).slice();
+          // texture: residual of a random known pixel from this row or a nearby one
+          let rs = [0, 0, 0];
+          for (let tries = 0; tries < 6; tries++) { const yy = Math.max(0, Math.min(S.h - 1, y + Math.floor((rand() - 0.5) * 6))), sx = Math.max(0, Math.min(W - 1, Math.round((rand() < 0.5 ? a0 - 1 - rand() * 14 : b0 + 1 + rand() * 14)))); if (ringOK[yy * W + sx]) { rs = resid(sx, yy); break; } }
+          for (let c = 0; c < 3; c++) out[(y * W + xx) * 4 + c] = col[c] + rs[c] * gain;
+        } } }
+      const rep = a.check === false ? { passed: true, score: 0, issues: [], metrics: {} } : inp.checkPatch({ w: S.w, h: S.h, data: out, inside: target, srcOK: ringOK, ringW });
+      log.push({ gain, score: rep.score, passed: rep.passed });
+      if (!best || rep.score < best.rep.score) best = { out, rep, gain };
+      if (rep.passed) break;
+    }
+    for (let i = 0; i < N; i++) if (target[i]) for (let c = 0; c < 3; c++) dst.data[i * 4 + c] = best.out[i * 4 + c], dst.data[i * 4 + 3] = 255;
+    return { gain: best.gain, tries: log, passed: best.rep.passed, score: best.rep.score, issues: best.rep.issues, metrics: best.rep.metrics };
+  } },
   // --- painterly ops (alpha-blended; for larger, softer, more "painted" canvases) ---
   polygon: { doc: '{points:[[x,y],...],color,alpha?=1,feather?=0,smooth?,grain?,seed?,layer?} filled polygon (smooth = Catmull-Rom curve through the points)', fn(S, a) {
     paint.polygon(S, mustLayerOK(S, a), a, parseColor(a.color, S.palette).slice(0, 3)); } },
@@ -662,13 +706,13 @@ const ops = {
     for (let t = 0; t < tries; t++) {
       const seed = (a.seed || 1) + t;
       const out = inp.synth({ w: S.w, h: S.h, data, srcOK, known0, fill: target, hs: a.patch || 3, R: a.radius || 24, seed });
-      const rep = a.check === false ? { ok: true, score: 0, issues: [], metrics: {} } : inp.checkPatch({ w: S.w, h: S.h, data: out, inside: target, srcOK: ringOK, ringW });
-      log.push({ seed, score: rep.score, ok: rep.ok });
+      const rep = a.check === false ? { passed: true, score: 0, issues: [], metrics: {} } : inp.checkPatch({ w: S.w, h: S.h, data: out, inside: target, srcOK: ringOK, ringW });
+      log.push({ seed, score: rep.score, passed: rep.passed });
       if (!best || rep.score < best.rep.score) best = { out, rep, seed };
-      if (rep.ok) break;
+      if (rep.passed) break;
     }
     for (let i = 0; i < N; i++) if (target[i]) for (let c = 0; c < 4; c++) dst.data[i * 4 + c] = best.out[i * 4 + c];
-    return { filled: best.rep.pixels ?? target.reduce((x, v) => x + v, 0), seed: best.seed, tries: log, ok: best.rep.ok, score: best.rep.score, issues: best.rep.issues, metrics: best.rep.metrics };
+    return { filled: best.rep.pixels ?? target.reduce((x, v) => x + v, 0), seed: best.seed, tries: log, passed: best.rep.passed, score: best.rep.score, issues: best.rep.issues, metrics: best.rep.metrics };
   } },
   check_patch: { ro: true, doc: '{mask:{layer?,rect?,grow?}, ring?=8} does the masked/rect area look like its surroundings? Reports texture, contrast, flat-area, hard-edge and seam metrics plus a list of issues.', fn(S, a) {
     const { all, target } = resolveMask(S, a.mask);

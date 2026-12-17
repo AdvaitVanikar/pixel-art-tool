@@ -148,7 +148,7 @@ function checkPatch({ w, h, data, inside, srcOK, ringW = 8 }) {
   const rd = (v) => Math.round(v * 1000) / 1000;
   const score = Math.abs(Math.log(texRatio)) + 0.5 * Math.abs(Math.log(stdRatio)) + 2 * Math.max(0, I.flat - R.flat) +
     10 * Math.max(0, I.hard - R.hard) + 0.5 * Math.abs(Math.log(Math.max(seamRatio, 0.3))) + colorShift;
-  return { ok: issues.length === 0, score: rd(score), issues, pixels: nIn, ringPixels: nRing,
+  return { passed: issues.length === 0, score: rd(score), issues, pixels: nIn, ringPixels: nRing,
     metrics: { textureRatio: rd(texRatio), contrastRatio: rd(stdRatio), seamRatio: rd(seamRatio),
       flatInside: rd(I.flat), flatAround: rd(R.flat), hardEdgesInside: rd(I.hard), hardEdgesAround: rd(R.hard), colorShift: rd(colorShift) } };
 }
