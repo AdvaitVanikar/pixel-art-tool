@@ -189,11 +189,17 @@ function resample(img, W, H, mode) {
   return { w: W, h: H, data: out };
 }
 
-function quantize(img, colors, threshold) {
+const BAYER4 = [0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5];
+function quantize(img, colors, threshold, dither = 0) {
   const d = img.data;
   const cache = new Map();
   for (let i = 0; i < d.length; i += 4) {
     if (d[i + 3] < threshold) { d[i] = d[i + 1] = d[i + 2] = d[i + 3] = 0; continue; }
+    if (dither) { // ordered dither: nudge by a 4x4 Bayer threshold before snapping (dither = strength in levels, ~8-24)
+      const px = (i / 4) % img.w, py = Math.floor(i / 4 / img.w);
+      const t = (BAYER4[(py & 3) * 4 + (px & 3)] / 15 - 0.5) * dither;
+      d[i] = Math.max(0, Math.min(255, d[i] + t)); d[i + 1] = Math.max(0, Math.min(255, d[i + 1] + t)); d[i + 2] = Math.max(0, Math.min(255, d[i + 2] + t));
+    }
     const k = (d[i] << 16) | (d[i + 1] << 8) | d[i + 2];
     let c = cache.get(k);
     if (!c) {
@@ -299,7 +305,7 @@ function prepImage(S, a) {
     if (W > MAX_DIM || H > MAX_DIM) throw new Error('resize target too large');
     img = resample(img, W, H, a.mode === 'nearest' ? 'nearest' : 'box');
   }
-  if (a.quantize) quantize(img, paletteColors(S, a.quantize === true ? undefined : a.quantize), a.alphaThreshold ?? 128);
+  if (a.quantize) quantize(img, paletteColors(S, a.quantize === true ? undefined : a.quantize), a.alphaThreshold ?? 128, a.dither || 0);
   return img;
 }
 
@@ -572,7 +578,7 @@ const ops = {
   } },
 
   // --- images ---
-  import_png: { doc: '{path|base64|source:"reference", target:"reference"|"layer"|"canvas", x?,y?, w?,h?(resample; one may be omitted), mode?="box"|"nearest", quantize?(true=palette | [colors]), alphaThreshold?, layer?} load a PNG as the reference, onto a layer, or as a new canvas', fn(S, a) {
+  import_png: { doc: '{path|base64|source:"reference", target:"reference"|"layer"|"canvas", x?,y?, w?,h?(resample; one may be omitted), mode?="box"|"nearest", quantize?(true=palette | [colors]), dither?(ordered-dither strength 0-40, with quantize), alphaThreshold?, layer?} load a PNG as the reference, onto a layer, or as a new canvas', fn(S, a) {
     const target = a.target || 'reference';
     if (target === 'reference') {
       if (a.source === 'reference') throw new Error('source:"reference" makes no sense with target "reference"');
