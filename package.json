@@ -1,0 +1,13 @@
+{
+  "name": "pixel-art-tool",
+  "version": "0.1.0",
+  "description": "Tiny localhost pixel-art canvas with an HTTP/JSON API, for AI-driven game art.",
+  "private": true,
+  "license": "UNLICENSED",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js",
+    "test": "node test.js"
+  },
+  "engines": { "node": ">=18" }
+}

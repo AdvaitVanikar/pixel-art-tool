@@ -1,0 +1,69 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><title>Pixel Art Tool</title>
+<style>
+  *{box-sizing:border-box} body{margin:0;font:13px system-ui,sans-serif;background:#1e1f22;color:#ddd;display:flex;flex-direction:column;height:100vh}
+  header{display:flex;gap:10px;align-items:center;padding:6px 10px;background:#2b2d31;border-bottom:1px solid #111;flex-wrap:wrap}
+  header button,header select{background:#3a3d44;color:#ddd;border:1px solid #555;border-radius:3px;padding:3px 8px;cursor:pointer}
+  header label{display:flex;gap:4px;align-items:center} #info{margin-left:auto;font-family:monospace;color:#9ab}
+  main{flex:1;display:flex;min-height:0}
+  #view{flex:1;overflow:auto;padding:16px;background:#15161a}
+  #stage{position:relative;display:inline-block;line-height:0;
+    background:conic-gradient(#6e6e6e 25%,#969696 0 50%,#6e6e6e 0 75%,#969696 0) 0 0/16px 16px}
+  canvas{image-rendering:pixelated;display:block} #grid{position:absolute;left:0;top:0;pointer-events:none}
+  aside{width:230px;overflow:auto;background:#2b2d31;border-left:1px solid #111;padding:8px}
+  h4{margin:10px 0 4px;font-size:11px;text-transform:uppercase;color:#889}
+  .layer{display:flex;gap:6px;align-items:center;padding:2px 4px;border-radius:3px} .layer.active{background:#41506b}
+  .layer span{flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  #pal{display:flex;flex-wrap:wrap;gap:3px} .sw{width:22px;height:22px;border:1px solid #000;cursor:default}
+  #ref{max-width:100%;image-rendering:pixelated;border:1px solid #555;background:#444} .muted{color:#889}
+</style></head><body>
+<header>
+  <button id="undo">Undo</button><button id="redo">Redo</button>
+  <label>Zoom <select id="zoom"></select></label>
+  <label><input type="checkbox" id="gridcb" checked> Grid</label>
+  <span id="size" class="muted"></span><span id="info"></span>
+</header>
+<main>
+  <div id="view"><div id="stage"><canvas id="cv"></canvas><canvas id="grid"></canvas></div></div>
+  <aside>
+    <h4>Layers</h4><div id="layers"></div>
+    <h4>Palette</h4><div id="pal"></div>
+    <h4>Reference <span id="refsize" class="muted"></span></h4><img id="ref" alt="" hidden><div id="noref" class="muted">none loaded</div>
+  </aside>
+</main>
+<script>
+const $=id=>document.getElementById(id), cv=$('cv'), ctx=cv.getContext('2d'), gridc=$('grid');
+let rev=-1, W=0, H=0, zoom=0, raw=null, st=null;
+const zs=$('zoom'); zs.innerHTML='<option value="0">Fit</option>'+[1,2,3,4,6,8,10,12,16,24,32,48,64].map(z=>`<option value="${z}">${z}x</option>`).join('');
+zs.onchange=()=>{zoom=+zs.value;layout()}; $('gridcb').onchange=layout;
+const cmd=async c=>{await fetch('/api/cmd',{method:'POST',body:JSON.stringify(c)});poll()};
+$('undo').onclick=()=>cmd({op:'undo'}); $('redo').onclick=()=>cmd({op:'redo'});
+function layout(){
+  if(!W)return; const v=$('view');
+  const z=zoom||Math.max(1,Math.floor(Math.min((v.clientWidth-34)/W,(v.clientHeight-34)/H)));
+  cv.width=W;cv.height=H;cv.style.width=W*z+'px';cv.style.height=H*z+'px';
+  if(raw){ctx.putImageData(new ImageData(raw,W,H),0,0)}
+  const g=gridc,show=$('gridcb').checked&&z>=6;g.width=show?W*z:0;g.height=show?H*z:0;g.style.width=g.width+'px';g.style.height=g.height+'px';
+  if(show){const c=g.getContext('2d');c.strokeStyle='rgba(0,0,0,.35)';c.beginPath();
+    for(let x=1;x<W;x++){c.moveTo(x*z+.5,0);c.lineTo(x*z+.5,H*z)}for(let y=1;y<H;y++){c.moveTo(0,y*z+.5);c.lineTo(W*z,y*z+.5)}c.stroke()}
+  cv.dataset.z=z;
+}
+async function poll(){
+  try{
+    const s=await (await fetch('/api/state')).json(); if(!s.ok||s.rev===rev)return; rev=s.rev; st=s;
+    const r=await fetch('/api/raw'); W=+r.headers.get('X-W');H=+r.headers.get('X-H');
+    raw=new Uint8ClampedArray(await r.arrayBuffer()); layout();
+    $('size').textContent=`${W}×${H}`;
+    $('layers').innerHTML=''; [...s.layers].reverse().forEach(l=>{const d=document.createElement('div');d.className='layer'+(l.name===s.active?' active':'');
+      d.innerHTML=`<input type="checkbox" ${l.visible?'checked':''}><span title="${l.name}">${l.name}</span><small class="muted">${Math.round(l.opacity*100)}%</small>`;
+      d.querySelector('input').onclick=e=>{e.stopPropagation();cmd({op:'layer_set',layer:l.index,visible:e.target.checked})};
+      d.onclick=()=>cmd({op:'layer_select',layer:l.index});$('layers').appendChild(d)});
+    $('pal').innerHTML=''; for(const [n,c] of Object.entries(s.palette)){const d=document.createElement('div');d.className='sw';d.style.background=c;d.title=n+' '+c;$('pal').appendChild(d)}
+    const ref=$('ref'); if(s.reference){ref.hidden=false;$('noref').hidden=true;ref.src='/api/reference.png?r='+rev;$('refsize').textContent=`${s.reference.w}×${s.reference.h}`}else{ref.hidden=true;$('noref').hidden=false;$('refsize').textContent=''}
+  }catch(e){}
+}
+cv.onmousemove=e=>{const z=+cv.dataset.z||1,x=Math.floor(e.offsetX/z),y=Math.floor(e.offsetY/z);
+  if(x<0||y<0||x>=W||y>=H||!raw)return;const o=(y*W+x)*4,h=n=>n.toString(16).padStart(2,'0');
+  $('info').textContent=`(${x}, ${y})  #${h(raw[o])}${h(raw[o+1])}${h(raw[o+2])}  a=${raw[o+3]}`};
+addEventListener('resize',layout); setInterval(poll,400); poll();
+</script></body></html>
