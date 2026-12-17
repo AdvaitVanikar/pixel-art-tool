@@ -4,6 +4,7 @@ const fs = require('fs');
 const path = require('path');
 const png = require('./png');
 const inp = require('./inpaint');
+const paint = require('./paint');
 
 const MAX_DIM = 4096;
 const MAX_UNDO = 100;
@@ -613,6 +614,19 @@ const ops = {
     S.layers = j.layers.map((l) => ({ name: l.name, visible: l.visible, opacity: l.opacity, data: new Uint8ClampedArray(Buffer.from(l.data, 'base64')) }));
     return { w: S.w, h: S.h };
   } },
+
+  // --- painterly ops (alpha-blended; for larger, softer, more "painted" canvases) ---
+  polygon: { doc: '{points:[[x,y],...],color,alpha?=1,feather?=0,smooth?,grain?,seed?,layer?} filled polygon (smooth = Catmull-Rom curve through the points)', fn(S, a) {
+    paint.polygon(S, mustLayerOK(S, a), a, parseColor(a.color, S.palette).slice(0, 3)); } },
+  blob: { doc: '{cx,cy,rx,ry,color,alpha?=1,feather?=.5,rot?,grain?,seed?,layer?} soft ellipse (feather 0 hard .. 1 fully soft)', fn(S, a) {
+    paint.blob(S, mustLayerOK(S, a), a, parseColor(a.color, S.palette).slice(0, 3)); } },
+  brush: { doc: '{points:[[x,y],...],color|colors:[...],size?=10,bristles?,opacity?=.8,taper?=.5,jitter?=14,smooth?=true,seed?,layer?} bristle brush stroke: many thin streaks with their own colour/opacity, like a dry painted stroke', fn(S, a) {
+    const cols = (a.colors || [a.color]).map((c) => parseColor(c, S.palette).slice(0, 3));
+    paint.brush(S, mustLayerOK(S, a), a, cols); } },
+  gradient: { doc: '{type:"linear"|"radial",x0,y0,x1,y1 | cx,cy,rx,ry,stops:[[0,color],[1,color]],alpha?,rect?,layer?}', fn(S, a) {
+    paint.gradient(S, mustLayerOK(S, a), a, a.stops.map(([t, c]) => [t, parseColor(c, S.palette)])); } },
+  grain: { doc: '{amount?=8,rect?,seed?,layer?} add brightness noise to painted pixels', fn(S, a) { paint.grain(S, mustLayerOK(S, a), a); } },
+  blur: { doc: '{radius?=1,rect?,layer?} soften a layer', fn(S, a) { paint.blur(S, mustLayerOK(S, a), a); } },
 
   // --- patching: generate / inspect / regenerate ---
   inpaint: { doc: '{mask:{layer?,rect?,grow?}, source?:{rect}(only copy texture from this box), layer?(target, must differ from the mask layer), tries?=6, seed?=1, patch?=3, radius?=24, ring?=8, check?=true} fill the masked pixels with texture synthesized from the surroundings. Tries several seeds, runs the patch check after each, keeps the best and stops at the first pass. Returns the check report.', fn(S, a) {

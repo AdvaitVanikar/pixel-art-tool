@@ -39,6 +39,7 @@ Coordinates are integers, origin top-left. Every drawing op takes an optional `l
 | Images | `import_png` · `reference_clear` · `export` · `save` / `load` (project JSON) |
 | Read back | `get_pixel` · `get_rows` (text dump in the same format `rows` accepts) · `state` |
 | Patching | `inpaint` (texture-synthesis fill with built-in check + retry) · `check_patch` |
+| Painterly (big canvases) | `polygon` (smooth/feathered) · `blob` (soft ellipse) · `brush` (bristle strokes) · `gradient` · `grain` · `blur` — alpha-blended, seeded; see `examples/portraits/` |
 | History | `undo {n?}` · `redo {n?}` |
 
 ### Reference images and conversion
