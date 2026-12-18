@@ -91,11 +91,13 @@ srv.listen(0, '127.0.0.1', async () => {
     const br = await cmd({ op: 'bridge', mask: { rect: { x: 12, y: 12, w: 8, h: 8 } }, layer: 'bp' });
     assert(br.ok && br.tries.length >= 1);
     // stylize: deterministic per seed, masked edit leaves outside untouched
-    await cmd({ op: 'new', w: 64, h: 64 });
-    await cmd({ op: 'rect', x: 0, y: 0, w: 32, h: 64, color: '#c02030' });
-    await cmd({ op: 'rect', x: 32, y: 0, w: 32, h: 64, color: '#3050a0' });
+    const mk = async () => { await cmd({ op: 'new', w: 64, h: 64 }); await cmd({ op: 'rect', x: 0, y: 0, w: 32, h: 64, color: '#c02030' }); await cmd({ op: 'rect', x: 32, y: 0, w: 32, h: 64, color: '#3050a0' }); };
+    await mk();
     const s1 = await cmd({ op: 'stylize', source: 'canvas', style: 'clean', detail: 0.4, seed: 5 });
+    const px1 = await px(10, 10);
+    await mk();
     const s2 = await cmd({ op: 'stylize', source: 'canvas', style: 'clean', detail: 0.4, seed: 5 });
+    assert.strictEqual(await px(10, 10), px1, 'same seed gives same pixels');
     assert(s1.ok && s1.regions === s2.regions, 'stylize deterministic');
     await cmd({ op: 'new', w: 64, h: 64 });
     await cmd({ op: 'rect', x: 0, y: 0, w: 64, h: 64, color: '#c02030' });
