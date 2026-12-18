@@ -5,7 +5,7 @@ const flat = require('./flat');
 
 const STYLES = {
   clean: { abstraction: 0.4, texture: 0, smoothness: 0.7, sharpness: 0.5 },
-  editorial_illustration: { abstraction: 0.5, texture: 0.35, smoothness: 0.6, sharpness: 0.65 },
+  editorial_illustration: { micro: 0.6, abstraction: 0.5, texture: 0.35, smoothness: 0.6, sharpness: 0.65 },
   poster: { abstraction: 0.8, texture: 0.1, smoothness: 0.0, sharpness: 0.8, colors: 10 },
   painterly: { abstraction: 0.55, texture: 0.7, smoothness: 0.85, sharpness: 0.35 },
   pixel: { abstraction: 0.5, texture: 0.3, smoothness: 0.2, sharpness: 0.7, pixel: true },
@@ -44,8 +44,9 @@ function noiseSigma(rgb, W, H) { // robust noise estimate: median abs of a Lapla
 }
 function analyse(src) {
   const W = 96, H = Math.max(8, Math.round((96 * src.h) / src.w)), rgb = resample(src, W, H), { E } = edgeMap(rgb, W, H);
+  const W2 = Math.min(src.w, 320), H2 = Math.max(8, Math.round((W2 * src.h) / src.w)), rgb2 = resample(src, W2, H2);
   let s = 0; for (let i = 0; i < E.length; i++) s += E[i]; const density = s / E.length / 255; // ~0.02 smooth .. 0.25 busy
-  const noise = Math.round(noiseSigma(rgb, W, H) * 10) / 10;
+  const noise = Math.round(noiseSigma(rgb2, W2, H2) * 10) / 10;
   return { noise, width: src.w, height: src.h, edgeDensity: Math.round(density * 1000) / 1000, busy: density > 0.12 ? 'busy' : density > 0.05 ? 'medium' : 'simple' };
 }
 
@@ -57,7 +58,7 @@ function run(src, o, key) {
   const smoothness = cl(o.smoothness ?? P.smoothness), preserve = o.preserve_edges ?? true, sharpness = cl(o.sharpness ?? (preserve ? Math.max(P.sharpness, 0.5) : P.sharpness));
   const colors = Math.round(o.colors || P.colors || lerp(10, 64, detail)), seed = o.seed ?? 1;
   const ow = o.ow, oh = o.oh;
-  const fo = { colors, minArea: 0.0008 * Math.pow(0.04, detail), smooth: Math.round(abstraction * 2), work: Math.min(Math.max(src.w, src.h), Math.round(lerp(200, 480, detail))), denoise: Math.round(abstraction * 2) + (info.noise > 4 ? 1 : 0), edge: lerp(34, 14, sharpness), grad: smoothness > 0.25, seed, merge: lerp(0, 24, abstraction) };
+  const fo = { colors, minArea: 0.0008 * Math.pow(0.04, detail), smooth: Math.round(abstraction * 2), work: Math.min(Math.max(src.w, src.h), o.work || Math.round(lerp(200, 480, detail) * (Math.max(ow, oh) > 700 ? 1.6 : 1))), denoise: Math.round(abstraction * 2) + (info.noise > 4 ? 1 : 0), edge: lerp(34, 14, sharpness), grad: smoothness > 0.25, seed, merge: lerp(0, 24, abstraction) };
   if (o.preview) { fo.work = Math.min(fo.work, 120); fo.denoise = Math.min(fo.denoise, 1); }
   const ck = key && JSON.stringify([key, fo]);
   let fr = ck && cache.get(ck), cached = !!fr;
@@ -73,6 +74,17 @@ function run(src, o, key) {
     const D = new Float32Array(M); for (let y = 1; y < oh - 1; y++) for (let x = 1; x < ow - 1; x++) { const i = y * ow + x; D[i] = Math.max(M[i], 0.6 * Math.max(M[i - 1], M[i + 1], M[i - ow], M[i + ow])); }
     const k = sharpness * 0.85;
     for (let i = 0; i < ow * oh; i++) { const m = D[i] * k; for (let c = 0; c < 3; c++) out[i * 4 + c] = out[i * 4 + c] * (1 - m) + sr[i * 3 + c] * m; }
+  }
+  // 1b) micro-detail: add back a damped copy of the source's fine detail (cobbles, stucco, window frames) without its noise
+  const micro = cl(o.micro ?? (P.micro ?? 0));
+  if (micro > 0) {
+    const bl = new Float32Array(sr), tmp = new Float32Array(sr.length), r = 2;
+    for (let pass = 0; pass < 2; pass++) { // 2 box blurs ~ gaussian
+      for (let y = 0; y < oh; y++) for (let x = 0; x < ow; x++) for (let c = 0; c < 3; c++) { let a = 0, n = 0; for (let d = -r; d <= r; d++) { const xx = x + d; if (xx >= 0 && xx < ow) { a += bl[(y * ow + xx) * 3 + c]; n++; } } tmp[(y * ow + x) * 3 + c] = a / n; }
+      for (let y = 0; y < oh; y++) for (let x = 0; x < ow; x++) for (let c = 0; c < 3; c++) { let a = 0, n = 0; for (let d = -r; d <= r; d++) { const yy = y + d; if (yy >= 0 && yy < oh) { a += tmp[(yy * ow + x) * 3 + c]; n++; } } bl[(y * ow + x) * 3 + c] = a / n; }
+    }
+    const noiseCut = Math.max(0, (info.noise || 0) * 0.3);
+    for (let i = 0; i < ow * oh; i++) for (let c = 0; c < 3; c++) { let hp = sr[i * 3 + c] - bl[i * 3 + c]; const m = Math.abs(hp); hp = m < noiseCut ? 0 : hp - Math.sign(hp) * noiseCut; out[i * 4 + c] = cl(out[i * 4 + c] + hp * micro * 1.1, 0, 255); }
   }
   // 2) texture: seeded brush-streak noise (anisotropic) + fine grain, modulating luminance
   if (texture > 0 && !P.pixel) {
