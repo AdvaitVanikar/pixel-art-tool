@@ -35,12 +35,18 @@ function edgeMap(rgb, W, H) { // Sobel magnitude on luma, 0..1
   return { E, mx };
 }
 
-const cache = new Map(); // key -> fitted regions (reused when only texture/sharpness/etc change)
+const cache = new Map(), renders = new Map(); // key -> fitted regions (reused when only texture/sharpness/etc change)
 
+function noiseSigma(rgb, W, H) { // robust noise estimate: median abs of a Laplacian on luma (Immerkaer-like)
+  const L = new Float32Array(W * H); for (let i = 0; i < W * H; i++) L[i] = 0.299 * rgb[i * 3] + 0.587 * rgb[i * 3 + 1] + 0.114 * rgb[i * 3 + 2];
+  const v = []; for (let y = 1; y < H - 1; y += 2) for (let x = 1; x < W - 1; x += 2) { const i = y * W + x; v.push(Math.abs(4 * L[i] - L[i - 1] - L[i + 1] - L[i - W] - L[i + W])); }
+  v.sort((a, b) => a - b); return (v[Math.floor(v.length / 2)] || 0) / 0.6745 / 2.4;
+}
 function analyse(src) {
   const W = 96, H = Math.max(8, Math.round((96 * src.h) / src.w)), rgb = resample(src, W, H), { E } = edgeMap(rgb, W, H);
   let s = 0; for (let i = 0; i < E.length; i++) s += E[i]; const density = s / E.length / 255; // ~0.02 smooth .. 0.25 busy
-  return { width: src.w, height: src.h, edgeDensity: Math.round(density * 1000) / 1000, busy: density > 0.12 ? 'busy' : density > 0.05 ? 'medium' : 'simple' };
+  const noise = Math.round(noiseSigma(rgb, W, H) * 10) / 10;
+  return { noise, width: src.w, height: src.h, edgeDensity: Math.round(density * 1000) / 1000, busy: density > 0.12 ? 'busy' : density > 0.05 ? 'medium' : 'simple' };
 }
 
 function run(src, o, key) {
@@ -51,11 +57,14 @@ function run(src, o, key) {
   const smoothness = cl(o.smoothness ?? P.smoothness), preserve = o.preserve_edges ?? true, sharpness = cl(o.sharpness ?? (preserve ? Math.max(P.sharpness, 0.5) : P.sharpness));
   const colors = Math.round(o.colors || P.colors || lerp(10, 64, detail)), seed = o.seed ?? 1;
   const ow = o.ow, oh = o.oh;
-  const fo = { colors, minArea: 0.0008 * Math.pow(0.04, detail), smooth: Math.round(abstraction * 2), work: Math.min(Math.max(src.w, src.h), Math.round(lerp(200, 480, detail))), denoise: Math.round(abstraction * 2), edge: lerp(34, 14, sharpness), grad: smoothness > 0.25, seed };
+  const fo = { colors, minArea: 0.0008 * Math.pow(0.04, detail), smooth: Math.round(abstraction * 2), work: Math.min(Math.max(src.w, src.h), Math.round(lerp(200, 480, detail))), denoise: Math.round(abstraction * 2) + (info.noise > 4 ? 1 : 0), edge: lerp(34, 14, sharpness), grad: smoothness > 0.25, seed, merge: lerp(0, 24, abstraction) };
+  if (o.preview) { fo.work = Math.min(fo.work, 120); fo.denoise = Math.min(fo.denoise, 1); }
   const ck = key && JSON.stringify([key, fo]);
   let fr = ck && cache.get(ck), cached = !!fr;
   if (!fr) { fr = flat.fit(src, fo); if (ck) { cache.set(ck, fr); if (cache.size > 6) cache.delete(cache.keys().next().value); } }
-  const out = flat.render(fr, ow, oh, 2); // RGBA
+  const rk = ck && ck + '|' + ow + 'x' + oh + '|' + (o.preview ? 1 : 2);
+  let base = rk && renders.get(rk); if (!base) { base = flat.render(fr, ow, oh, o.preview ? 1 : 2); if (rk) { renders.set(rk, base); if (renders.size > 3) renders.delete(renders.keys().next().value); } }
+  const out = new Uint8ClampedArray(base); // incremental: texture/sharpness/edge passes re-run on the cached base render
   const sr = resample(src, ow, oh);
   // 1) edge restoration: pull original pixels back along strong edges so outlines/features survive simplification
   if (preserve && sharpness > 0) {
@@ -70,7 +79,10 @@ function run(src, o, key) {
     const r = rng(seed * 7919 + 13), N = new Float32Array(ow * oh); for (let i = 0; i < N.length; i++) N[i] = r() - 0.5;
     const L = Math.round(3 + 9 * texture), ang = 0.6, dx = Math.cos(ang), dy = Math.sin(ang), S = new Float32Array(ow * oh);
     for (let y = 0; y < oh; y++) for (let x = 0; x < ow; x++) { let s = 0; for (let t = -L; t <= L; t += 2) { const xx = Math.min(ow - 1, Math.max(0, Math.round(x + dx * t))), yy = Math.min(oh - 1, Math.max(0, Math.round(y + dy * t))); s += N[yy * ow + xx]; } S[y * ow + x] = s / (L + 1) * 2.2; }
-    for (let i = 0; i < ow * oh; i++) { const g = 1 + texture * 0.16 * S[i] * 2 + texture * 0.05 * N[i] * 2; for (let c = 0; c < 3; c++) out[i * 4 + c] = cl(out[i * 4 + c] * g, 0, 255); }
+    const { E: TE, mx: TM } = edgeMap(sr, ow, oh), DW = new Float32Array(ow * oh); // local detail weight: texture fades out on flat areas
+    for (let i = 0; i < ow * oh; i++) DW[i] = cl(TE[i] / TM * 5);
+    for (let pass = 0; pass < 3; pass++) { const t = new Float32Array(DW); for (let y = 1; y < oh - 1; y++) for (let x = 1; x < ow - 1; x++) { const i = y * ow + x; let m = t[i]; for (let dy = -3; dy <= 3; dy += 3) for (let dx = -3; dx <= 3; dx += 3) { const xx = Math.min(ow - 1, Math.max(0, x + dx)), yy = Math.min(oh - 1, Math.max(0, y + dy)); m = Math.max(m, t[yy * ow + xx] * 0.9); } DW[i] = (m + t[i]) / 2; } }
+    for (let i = 0; i < ow * oh; i++) { const g = 1 + (0.1 + 0.9 * DW[i]) * (texture * 0.16 * S[i] * 2 + texture * 0.05 * N[i] * 2); for (let c = 0; c < 3; c++) out[i * 4 + c] = cl(out[i * 4 + c] * g, 0, 255); }
   }
   // 3) pixel style: block down, snap to a k-means palette with light ordered dither, blow back up
   if (P.pixel) {

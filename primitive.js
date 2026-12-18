@@ -62,6 +62,15 @@ function fit(target, opts = {}) {
     const gy = Math.abs(T[i + W * 3] - T[i - W * 3]) + Math.abs(T[i + W * 3 + 1] - T[i - W * 3 + 1]) + Math.abs(T[i + W * 3 + 2] - T[i - W * 3 + 2]);
     wgt[y * W + x] = 1 + opts.edgeBias * Math.min(1, (gx + gy) / 150);
   }
+  // adaptive placement: sample shape centres in proportion to local edge strength (half the time) and shrink shapes on busy areas
+  let cdf = null, emap = null;
+  if (opts.adaptive) {
+    emap = new Float32Array(W * H); let tot = 0;
+    for (let y = 1; y < H - 1; y++) for (let x = 1; x < W - 1; x++) { const i = (y * W + x) * 3; const g = Math.abs(T[i + 3] - T[i - 3]) + Math.abs(T[i + 4] - T[i - 2]) + Math.abs(T[i + 5] - T[i - 1]) + Math.abs(T[i + W * 3] - T[i - W * 3]) + Math.abs(T[i + W * 3 + 1] - T[i - W * 3 + 1]) + Math.abs(T[i + W * 3 + 2] - T[i - W * 3 + 2]); emap[y * W + x] = Math.min(1, g / 120); }
+    cdf = new Float32Array(W * H); for (let i = 0; i < W * H; i++) { tot += 0.02 + emap[i]; cdf[i] = tot; }
+    for (let i = 0; i < W * H; i++) cdf[i] /= tot;
+  }
+  const pickEdge = () => { const r = rand(); let lo = 0, hi = W * H - 1; while (lo < hi) { const m = (lo + hi) >> 1; if (cdf[m] < r) lo = m + 1; else hi = m; } return lo; };
   const alphaFor = typeof opts.alpha === 'number' ? () => opts.alpha : (opts.alpha || (() => 0.55));
   const sp = [];
   // score a polygon: returns {gain, color}. gain>0 means the error shrinks.
@@ -84,7 +93,9 @@ function fit(target, opts = {}) {
   const cl = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
   const shapes = [];
   const randomShape = (S) => {
-    const t = kinds[Math.floor(rand() * kinds.length)], cx = rand() * W, cy = rand() * H;
+    const t = kinds[Math.floor(rand() * kinds.length)]; let cx = rand() * W, cy = rand() * H;
+    if (cdf && rand() < 0.5) { const p = pickEdge(); cx = p % W + rand(); cy = ((p / W) | 0) + rand(); }
+    if (emap) { const e = emap[Math.min(H - 1, Math.floor(cy)) * W + Math.min(W - 1, Math.floor(cx))]; S = Math.max(minS, S * (1 - 0.65 * e)); }
     if (t === 'tri') { const p = [cx, cy]; for (let i = 0; i < 2; i++) p.push(cx + (rand() - 0.5) * 2 * S, cy + (rand() - 0.5) * 2 * S); return { t, p: [cx + (rand() - 0.5) * S, cy + (rand() - 0.5) * S, ...p.slice(2), cx, cy].slice(0, 6) }; }
     const a = Math.max(minS, rand() * S), b = t === 'rect' ? Math.max(minS * 0.5, rand() * S * 0.35) : Math.max(minS, rand() * S);
     return { t, p: [cx, cy, a, b, rand() * Math.PI] };
