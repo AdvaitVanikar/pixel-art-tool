@@ -75,6 +75,10 @@ function fit(target, opts = {}) {
   const sp = [];
   // score a polygon: returns {gain, color}. gain>0 means the error shrinks.
   function score(poly, a) {
+    if (poly.length === 3) { // reject sliver triangles (the source of spiky artefacts): minimum altitude must exceed minS
+      const [p, q, r] = poly, area2 = Math.abs((q[0] - p[0]) * (r[1] - p[1]) - (r[0] - p[0]) * (q[1] - p[1])), longest = Math.max(Math.hypot(q[0] - p[0], q[1] - p[1]), Math.hypot(r[0] - q[0], r[1] - q[1]), Math.hypot(p[0] - r[0], p[1] - r[1]));
+      if (area2 / (longest + 1e-9) < minS * (opts.sliver ?? 0.8)) return null;
+    }
     spans(poly, W, H, sp);
     if (!sp.length) return null;
     let n = 0, sr = 0, sg = 0, sb = 0; const ia = 1 / a;
