@@ -80,6 +80,28 @@ function components(lab, W, H) {
   return { comp, info };
 }
 
+// merge adjacent regions whose mean colours are within `thr` (RGB distance); regions on strong edges resist merging
+function mergeSimilar(cur, T, imp, W, H, thr) {
+  const { comp, info } = components(cur, W, H), n = info.length, mean = info.map((r) => { const m = [0, 0, 0]; let ie = 0; for (const p of r.px) { m[0] += T[p * 3]; m[1] += T[p * 3 + 1]; m[2] += T[p * 3 + 2]; ie += imp[p]; } const k = r.px.length; return { c: [m[0] / k, m[1] / k, m[2] / k], n: k, ie: ie / k }; });
+  const par = Array.from({ length: n }, (_, i) => i), find = (x) => { while (par[x] !== x) { par[x] = par[par[x]]; x = par[x]; } return x; };
+  const g = (c) => [Math.sqrt(c[0] / 255) * 255, Math.sqrt(c[1] / 255) * 255, Math.sqrt(c[2] / 255) * 255]; // gamma-ish space so dark tones aren't over-merged
+  const M = mean.map((m) => ({ c: g(m.c), n: m.n, ie: m.ie }));
+  const pairs = new Map();
+  for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) { const a = comp[y * W + x]; for (const b of [x < W - 1 ? comp[y * W + x + 1] : a, y < H - 1 ? comp[(y + 1) * W + x] : a]) if (a !== b) { const k = a < b ? a * n + b : b * n + a; pairs.set(k, (pairs.get(k) || 0) + 1); } }
+  const list = [...pairs.keys()].map((k) => ({ a: Math.floor(k / n), b: k % n }));
+  const dist = (A, B) => Math.hypot(A.c[0] - B.c[0], A.c[1] - B.c[1], A.c[2] - B.c[2]) * (1 + 1.5 * Math.max(A.ie, B.ie));
+  for (let round = 0; round < 2; round++) {
+    list.sort((p, q) => dist(M[find(p.a)], M[find(p.b)]) - dist(M[find(q.a)], M[find(q.b)]));
+    for (const e of list) {
+      const ra = find(e.a), rb = find(e.b); if (ra === rb) continue;
+      const A = M[ra], B = M[rb]; if (dist(A, B) >= thr) continue;
+      const t = A.n + B.n; A.c = [0, 1, 2].map((c) => (A.c[c] * A.n + B.c[c] * B.n) / t); A.ie = (A.ie * A.n + B.ie * B.n) / t; A.n = t; par[rb] = ra;
+    }
+  }
+  const out = new Int32Array(W * H); for (let i = 0; i < W * H; i++) out[i] = find(comp[i]);
+  return out;
+}
+
 // src {w,h,data}; opts {colors=20, minArea=0.0006 (fraction), smooth=2, work=240, w,h (output), seed, grad=true}
 function fit(src, opts = {}) {
   const rand = rng(opts.seed || 1), sc = Math.min(1, (opts.work || 240) / Math.max(src.w, src.h));
@@ -98,12 +120,15 @@ function fit(src, opts = {}) {
     }
     cur = out;
   }
+  // importance map: regions sitting on strong edges (faces, outlines) are kept even when small
+  const imp = new Float32Array(N); { let mx = 1e-6; for (let y = 1; y < H - 1; y++) for (let x = 1; x < W - 1; x++) { const i = y * W + x, j = i * 3; const gx = Math.abs(T[j + 3] - T[j - 3]) + Math.abs(T[j + 4] - T[j - 2]) + Math.abs(T[j + 5] - T[j - 1]), gy = Math.abs(T[j + W * 3] - T[j - W * 3]) + Math.abs(T[j + W * 3 + 1] - T[j - W * 3 + 1]) + Math.abs(T[j + W * 3 + 2] - T[j - W * 3 + 2]); imp[i] = gx + gy; if (imp[i] > mx) mx = imp[i]; } for (let i = 0; i < N; i++) imp[i] = Math.min(1, (imp[i] / mx) * 4); }
   // drop tiny regions into the neighbour they touch most
   const minArea = Math.max(4, Math.round((opts.minArea ?? 0.0006) * N));
   for (let round = 0; round < 3; round++) {
     const { comp, info } = components(cur, W, H); let changed = false;
     for (const r of info) {
-      if (r.px.length >= minArea) continue;
+      let ie = 0; for (const p of r.px) ie += imp[p]; ie /= r.px.length;
+      if (r.px.length >= minArea * (1 - 0.75 * ie)) continue;
       const cnt = new Map();
       for (const p of r.px) { const x = p % W, y = (p / W) | 0; for (const q of [x > 0 ? p - 1 : -1, x < W - 1 ? p + 1 : -1, y > 0 ? p - W : -1, y < H - 1 ? p + W : -1]) if (q >= 0 && comp[q] !== r.id) cnt.set(cur[q], (cnt.get(cur[q]) || 0) + 1); }
       let bl = -1, bc = 0; for (const [l, c] of cnt) if (c > bc) { bc = c; bl = l; }
@@ -111,6 +136,7 @@ function fit(src, opts = {}) {
     }
     if (!changed) break;
   }
+  if (opts.merge) cur = mergeSimilar(cur, T, imp, W, H, opts.merge);
   const { comp, info } = components(cur, W, H);
   // fit a gradient per region (least squares of colour against x,y), ridge-regularised
   const regs = info.map((r) => {
@@ -129,16 +155,20 @@ function render(res, ow, oh, ss = 2) {
   const { W, H, comp, regs } = res, RW = ow * ss, RH = oh * ss, NN = RW * RH;
   const best = new Float32Array(NN).fill(-1), win = new Int32Array(NN).fill(0);
   const sxm = W / RW, sym = H / RH;
+  const bb = new Map(regs.map((r) => [r.id, [W, H, 0, 0]]));
+  for (let i = 0; i < W * H; i++) { const b = bb.get(comp[i]); const x = i % W, y = (i / W) | 0; if (x < b[0]) b[0] = x; if (y < b[1]) b[1] = y; if (x > b[2]) b[2] = x; if (y > b[3]) b[3] = y; }
   for (const r of regs) {
-    const F = new Float32Array(W * H); let x0 = W, x1 = 0, y0 = H, y1 = 0;
-    for (let i = 0; i < W * H; i++) if (comp[i] === r.id) { F[i] = 1; const x = i % W, y = (i / W) | 0; if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y; }
-    boxBlur(F, W, H, 1);
-    const X0 = Math.max(0, Math.floor((x0 - 3) / sxm)), X1 = Math.min(RW - 1, Math.ceil((x1 + 4) / sxm)), Y0 = Math.max(0, Math.floor((y0 - 3) / sym)), Y1 = Math.min(RH - 1, Math.ceil((y1 + 4) / sym));
+    const [bx0, by0, bx1, by1] = bb.get(r.id), pad = 3, ox = Math.max(0, bx0 - pad), oy = Math.max(0, by0 - pad), bw = Math.min(W, bx1 + pad + 1) - ox, bh = Math.min(H, by1 + pad + 1) - oy;
+    const F = new Float32Array(bw * bh);
+    for (let y = 0; y < bh; y++) for (let x = 0; x < bw; x++) if (comp[(oy + y) * W + ox + x] === r.id) F[y * bw + x] = 1;
+    boxBlur(F, bw, bh, 1);
+    const X0 = Math.max(0, Math.floor((ox + 0.5) / sxm)), X1 = Math.min(RW - 1, Math.ceil((ox + bw - 0.5) / sxm)), Y0 = Math.max(0, Math.floor((oy + 0.5) / sym)), Y1 = Math.min(RH - 1, Math.ceil((oy + bh - 0.5) / sym));
     for (let y = Y0; y <= Y1; y++) {
-      const fy = (y + 0.5) * sym - 0.5, iy = Math.max(0, Math.min(H - 2, Math.floor(fy))), ty = Math.max(0, Math.min(1, fy - iy));
+      const fy = (y + 0.5) * sym - 0.5 - oy, iy = Math.max(0, Math.min(bh - 2, Math.floor(fy))), ty = Math.max(0, Math.min(1, fy - iy));
       for (let x = X0; x <= X1; x++) {
-        const fx = (x + 0.5) * sxm - 0.5, ix = Math.max(0, Math.min(W - 2, Math.floor(fx))), tx = Math.max(0, Math.min(1, fx - ix));
-        const o = iy * W + ix, v = (F[o] * (1 - tx) + F[o + 1] * tx) * (1 - ty) + (F[o + W] * (1 - tx) + F[o + W + 1] * tx) * ty;
+        const fx = (x + 0.5) * sxm - 0.5 - ox, ix = Math.max(0, Math.min(bw - 2, Math.floor(fx))), tx = Math.max(0, Math.min(1, fx - ix));
+        if (bw < 2 || bh < 2) continue;
+        const o = iy * bw + ix, v = (F[o] * (1 - tx) + F[o + 1] * tx) * (1 - ty) + (F[o + bw] * (1 - tx) + F[o + bw + 1] * tx) * ty;
         const k = y * RW + x; if (v > best[k]) { best[k] = v; win[k] = r.id; }
       }
     }
@@ -156,4 +186,4 @@ function render(res, ow, oh, ss = 2) {
   return out;
 }
 
-module.exports = { fit, render };
+module.exports = { fit, render, _kmeans: kmeans };

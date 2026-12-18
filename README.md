@@ -85,3 +85,15 @@ If it still looks wrong, change the mask/source box or `seed` and run again.
 `{"op":"trace","mode":"regions","source":"photo.png","colors":48,"minArea":0.0001,"smooth":1,"work":400,"denoise":1,"edge":18,"png":"out.png"}`
 
 Instead of thousands of translucent shapes, this edge-preserving-smooths the image, clusters colours (k-means), rounds the region borders, merges tiny regions and fills each region with a fitted linear gradient. Typical result: a few hundred clean regions (Ferrari 466, officer portrait 1303 vs 20,000 shapes), fast (about 1 to 5 s), PNG only. Fewer colours and a larger `minArea` give a flatter, more graphic look.
+
+## stylize (one call, high-level controls)
+
+`{"op":"stylize","source":"photo.png","style":"editorial_illustration","detail":0.7,"abstraction":0.5,"texture":0.35,"sharpness":0.65,"smoothness":0.6,"colors":48,"preserve_edges":true,"seed":42,"png":"out.png"}`
+
+Styles: `clean`, `editorial_illustration`, `poster`, `painterly`, `pixel`. Controls (0 to 1): `detail` (regions and colours), `abstraction` (simplification), `texture` (grain and brush streaks), `sharpness` (edge definition), `smoothness` (gradients vs flat fills). Explicit `colors` overrides the count. The pipeline analyses the image (edge density picks defaults), fits smooth colour regions, restores strong edges from the source, adds seeded texture, and (for `pixel`) snaps to a palette with ordered dither. The region fit is cached, so changing texture or sharpness re-renders fast. Same seed and settings give the same image. Add `mask:{rect|layer,grow}` to restyle only one area and leave the rest of the layer untouched. The reply lists the settings it chose.
+
+### Quality and speed additions
+- `trace` `adaptive:true`: shape centres are sampled toward strong edges and shapes shrink on detailed areas. Officer portrait, 1,500 shapes: RMSE 5.3 vs 6.7 without it.
+- `stylize` now merges neighbouring regions with similar colour (strength follows `abstraction`; regions on strong edges resist merging and tiny regions on edges are kept), estimates image noise and denoises more when needed, and fades `texture` out on flat areas.
+- `stylize` `preview:true` gives a fast low-resolution draft (about 0.3 s). Fits and base renders are cached, so texture changes only re-run the finishing passes.
+- Region rendering is about 3.5x faster (per-region bounding boxes instead of full-frame masks).
