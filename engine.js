@@ -7,6 +7,7 @@ const inp = require('./inpaint');
 const paint = require('./paint');
 const prim = require('./primitive');
 const flat = require('./flat');
+const stylizeMod = require('./stylize');
 
 const MAX_DIM = 4096;
 const MAX_UNDO = 100;
@@ -645,6 +646,22 @@ const ops = {
     let pngPath = null;
     if (a.png) { pngPath = path.resolve(a.png); fs.mkdirSync(path.dirname(pngPath), { recursive: true }); fs.writeFileSync(pngPath, renderPng(S, { layer: S.layers.indexOf(l) })); }
     return { shapes: res.shapes.length, rmse: Math.round(res.rmse * 100) / 100, w: ow, h: oh, png: pngPath };
+  } },
+  stylize: { doc: '{source?:"reference"|"canvas"|path|base64, style?="clean"|"editorial_illustration"|"poster"|"painterly"|"pixel", detail?(0-1 regions/shapes), abstraction?(0-1 simplification), texture?(0-1 grain+brush streaks), sharpness?(0-1 edge definition), smoothness?(0-1 gradients vs flat), colors?(count), preserve_edges?=true, seed?=1, w?,h?, mask?:{layer?,rect?,grow?}(edit only inside; outside untouched), png?, layer?} one-call pipeline: analyse -> colour regions -> edge restoration -> texture (-> pixelate). Deterministic per seed; the region fit is cached so changing texture/sharpness re-renders instantly. Returns the settings it chose.', fn(S, a) {
+    const src = a.source === 'canvas' || a.mask && a.source === undefined ? { w: S.w, h: S.h, data: composite(S) } : loadImage(S, a.source === undefined ? { source: 'reference' } : a.source === 'reference' ? { source: 'reference' } : typeof a.source === 'string' && a.source.length > 400 ? { base64: a.source } : { path: a.source });
+    const k = Math.min(1, 512 / Math.max(src.w, src.h));
+    const ow = a.mask ? src.w : a.w || Math.round(src.w * (a.h ? a.h / src.h : k)), oh = a.mask ? src.h : a.h || Math.round(src.h * (a.w ? a.w / src.w : k));
+    checkDims(ow, oh);
+    let sum = 0; const step = Math.max(4, Math.floor(src.data.length / 4096) * 4 - 4 + 4);
+    for (let i = 0; i < src.data.length; i += step) sum = (sum * 31 + src.data[i] + src.data[i + 1]) >>> 0;
+    const res = stylizeMod.run(src, { ...a, ow, oh }, [src.w, src.h, sum]);
+    let target = null; if (a.mask) target = resolveMask(S, a.mask).target;
+    if (!a.mask && (a.layer === undefined || ow !== S.w || oh !== S.h)) { S.w = ow; S.h = oh; S.layers = [newLayer(S, 'stylized')]; S.active = 0; }
+    const l = a.layer === undefined ? (a.mask ? mustLayerOK(S, a) : S.layers[0]) : findLayer(S, a.layer);
+    for (let i = 0; i < ow * oh; i++) { if (target && !target[i]) continue; l.data[i * 4] = res.out[i * 4]; l.data[i * 4 + 1] = res.out[i * 4 + 1]; l.data[i * 4 + 2] = res.out[i * 4 + 2]; l.data[i * 4 + 3] = 255; }
+    let pngPath = null;
+    if (a.png) { pngPath = path.resolve(a.png); fs.mkdirSync(path.dirname(pngPath), { recursive: true }); fs.writeFileSync(pngPath, renderPng(S, { layer: S.layers.indexOf(l) })); }
+    return { ...res.info, w: ow, h: oh, png: pngPath };
   } },
   clip: { doc: '{mask:{layer?,rect?,grow?},layer?} erase everything on the layer that is outside the mask (use after hand-painting a patch so it only replaces the covered pixels)', fn(S, a) {
     const { target } = resolveMask(S, a.mask), l = mustLayerOK(S, a);

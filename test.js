@@ -90,6 +90,18 @@ srv.listen(0, '127.0.0.1', async () => {
     await cmd({ op: 'layer_add', name: 'bp' });
     const br = await cmd({ op: 'bridge', mask: { rect: { x: 12, y: 12, w: 8, h: 8 } }, layer: 'bp' });
     assert(br.ok && br.tries.length >= 1);
+    // stylize: deterministic per seed, masked edit leaves outside untouched
+    await cmd({ op: 'new', w: 64, h: 64 });
+    await cmd({ op: 'rect', x: 0, y: 0, w: 32, h: 64, color: '#c02030' });
+    await cmd({ op: 'rect', x: 32, y: 0, w: 32, h: 64, color: '#3050a0' });
+    const s1 = await cmd({ op: 'stylize', source: 'canvas', style: 'clean', detail: 0.4, seed: 5 });
+    const s2 = await cmd({ op: 'stylize', source: 'canvas', style: 'clean', detail: 0.4, seed: 5 });
+    assert(s1.ok && s1.regions === s2.regions, 'stylize deterministic');
+    await cmd({ op: 'new', w: 64, h: 64 });
+    await cmd({ op: 'rect', x: 0, y: 0, w: 64, h: 64, color: '#c02030' });
+    const before = await px(60, 60);
+    assert((await cmd({ op: 'stylize', style: 'poster', mask: { rect: { x: 0, y: 0, w: 20, h: 20 } } })).ok);
+    assert.strictEqual(await px(60, 60), before, 'outside the mask is untouched');
     console.log('all tests passed');
   } catch (e) { console.error(e); process.exitCode = 1; }
   srv.close();

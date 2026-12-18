@@ -156,4 +156,4 @@ function render(res, ow, oh, ss = 2) {
   return out;
 }
 
-module.exports = { fit, render };
+module.exports = { fit, render, _kmeans: kmeans };
