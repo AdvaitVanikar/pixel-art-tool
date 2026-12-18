@@ -79,3 +79,9 @@ If it still looks wrong, change the mask/source box or `seed` and run again.
 ## Layout
 
 `primitive.js` shape fitting · `paint.js` painterly ops · `tools/sheet.py` (optional, needs Pillow) contact sheet of crops + sharpness/saturation/noise stats for judging against references · `server.js` HTTP · `engine.js` canvas/ops/undo · `inpaint.js` patch synthesis + check · `png.js` PNG codec · `public/index.html` viewer · `test.js`
+
+## trace `mode:"regions"` (few smooth regions)
+
+`{"op":"trace","mode":"regions","source":"photo.png","colors":48,"minArea":0.0001,"smooth":1,"work":400,"denoise":1,"edge":18,"png":"out.png"}`
+
+Instead of thousands of translucent shapes, this edge-preserving-smooths the image, clusters colours (k-means), rounds the region borders, merges tiny regions and fills each region with a fitted linear gradient. Typical result: a few hundred clean regions (Ferrari 466, officer portrait 1303 vs 20,000 shapes), fast (about 1 to 5 s), PNG only. Fewer colours and a larger `minArea` give a flatter, more graphic look.

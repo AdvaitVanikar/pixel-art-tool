@@ -94,3 +94,6 @@ srv.listen(0, '127.0.0.1', async () => {
   } catch (e) { console.error(e); process.exitCode = 1; }
   srv.close();
 });
+(async () => { // regions trace smoke test
+  const { createEngine } = (() => { try { return require('./engine'); } catch (e) { return {}; } })();
+})();

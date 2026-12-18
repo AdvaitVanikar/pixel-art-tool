@@ -6,6 +6,7 @@ const png = require('./png');
 const inp = require('./inpaint');
 const paint = require('./paint');
 const prim = require('./primitive');
+const flat = require('./flat');
 
 const MAX_DIM = 4096;
 const MAX_UNDO = 100;
@@ -622,11 +623,20 @@ const ops = {
     return { w: S.w, h: S.h };
   } },
 
-  trace: { doc: '{source?:"reference"|"canvas"|path|base64, shapes?=300, kinds?:["tri","ell","rect"], alpha?=0.55, work?=128 (search resolution), w?,h?(output size, default source size capped 512), seed?, edgeBias?=0, minSize?, maxSize?, png?:path, layer?} rebuild an image from many translucent shapes (like "primitive"): draws them onto a fresh layer at output size and optionally writes a PNG. Returns rmse.', fn(S, a) {
+  trace: { doc: '{mode?:"shapes"(default)|"regions" (few smooth gradient-filled regions: colors?=20, minArea?=0.0006, smooth?=2, grad?=true, work?=240, ss?=2), source?:"reference"|"canvas"|path|base64, shapes?=300, kinds?:["tri","ell","rect"], alpha?=0.55, work?=128 (search resolution), w?,h?(output size, default source size capped 512), seed?, edgeBias?=0, minSize?, maxSize?, png?:path, layer?} rebuild an image from many translucent shapes (like "primitive"): draws them onto a fresh layer at output size and optionally writes a PNG. Returns rmse.', fn(S, a) {
     const src = a.source === 'canvas' ? { w: S.w, h: S.h, data: composite(S) } : loadImage(S, a.source === undefined ? { source: 'reference' } : a.source === 'reference' ? { source: 'reference' } : typeof a.source === 'string' && a.source.length > 400 ? { base64: a.source } : { path: a.source });
     const k = Math.min(1, 512 / Math.max(src.w, src.h));
     const ow = a.w || Math.round(src.w * (a.h ? a.h / src.h : k)), oh = a.h || Math.round(src.h * (a.w ? a.w / src.w : k));
     checkDims(ow, oh);
+    if (a.mode === 'regions') {
+      const fr = flat.fit(src, { colors: a.colors, minArea: a.minArea, smooth: a.smooth, work: a.work && a.work > 64 ? a.work : undefined, seed: a.seed, grad: a.grad, denoise: a.denoise, edge: a.edge });
+      if (a.layer === undefined || ow !== S.w || oh !== S.h) { S.w = ow; S.h = oh; S.layers = [newLayer(S, 'trace')]; S.active = 0; }
+      const l2 = a.layer === undefined ? S.layers[0] : findLayer(S, a.layer);
+      l2.data.set(flat.render(fr, ow, oh, a.ss || 2));
+      let p2 = null;
+      if (a.png) { p2 = path.resolve(a.png); fs.mkdirSync(path.dirname(p2), { recursive: true }); fs.writeFileSync(p2, renderPng(S, { layer: S.layers.indexOf(l2) })); }
+      return { regions: fr.count, w: ow, h: oh, png: p2 };
+    }
     const res = prim.fit(src, { shapes: a.shapes || 300, kinds: a.kinds, alpha: a.alpha ?? 0.55, work: a.work || 128, seed: a.seed, edgeBias: a.edgeBias, minSize: a.minSize, maxSize: a.maxSize, candidates: a.candidates, climb: a.climb });
     if (a.layer === undefined || ow !== S.w || oh !== S.h) { S.w = ow; S.h = oh; S.layers = [newLayer(S, 'trace')]; S.active = 0; }
     const l = a.layer === undefined ? S.layers[0] : findLayer(S, a.layer);
